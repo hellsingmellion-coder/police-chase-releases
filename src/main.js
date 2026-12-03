@@ -53,6 +53,16 @@ function createWindow() {
     },
   });
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // Alt+Enter switches between fullscreen and a normal window. It is handled
+  // here so the shortcut keeps working while the chat box or a slider has
+  // focus, and the page never receives the key itself.
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key !== 'Enter' || !input.alt) return;
+    event.preventDefault();
+    if (!mainWindow) return;
+    mainWindow.setFullScreen(!mainWindow.isFullScreen());
+  });
   mainWindow.webContents.on('did-finish-load', () => {
     if (pendingDeepLink) {
       send('deep-link', pendingDeepLink);

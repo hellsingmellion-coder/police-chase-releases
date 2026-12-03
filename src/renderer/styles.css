@@ -173,7 +173,31 @@ label { display: block; margin-bottom: 6px; color: #a9bad2; font-size: 12px; }
 }
 #timer { font-size: 22px; color: #fff; text-shadow: 0 0 12px rgba(255, 255, 255, .35); }
 #letters { color: #ffd166; text-shadow: 0 0 10px rgba(255, 209, 102, .35); }
-#matchScore { color: #9fc1ff; letter-spacing: 1px; }
+/* Live round scoreboard: large, high-contrast and glowing so the running
+   result of the match stays readable while playing. */
+#matchScore {
+  display: inline-flex;
+  align-items: baseline;
+  flex: 0 0 auto;
+  padding: 2px 14px 4px;
+  border: 2px solid #ff2bd6;
+  border-radius: 999px;
+  background: rgba(10, 3, 26, .88);
+  box-shadow: 0 0 16px rgba(255, 43, 214, .8), inset 0 0 14px rgba(255, 43, 214, .32);
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: 1px;
+  white-space: nowrap;
+  text-shadow: 0 0 10px currentColor;
+}
+#matchScore:empty { display: none; }
+#matchScore .ms-round { color: #ffe600; font-size: 18px; margin-right: 6px; }
+#matchScore .ms-you-label { color: #7dffb0; font-size: 18px; margin-right: 6px; }
+#matchScore .ms-you { color: #39ff14; font-size: 32px; }
+#matchScore .ms-sep { color: #ffffff; }
+#matchScore .ms-them { color: #ff3355; font-size: 32px; }
+#matchScore .ms-name { color: #00e5ff; font-size: 20px; }
 .practice-button {
   background: linear-gradient(180deg, #1d3a2c, #11241b);
   border-color: #2f6b4b;

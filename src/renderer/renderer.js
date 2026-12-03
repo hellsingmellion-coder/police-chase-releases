@@ -85,6 +85,12 @@ let editorRedo = [];
 let editorSelection = -1;
 let drawingBarrier = null;
 const clone = (value) => JSON.parse(JSON.stringify(value));
+const escapeHtml = (value) => String(value).replace(
+  /[&<>"']/g,
+  (character) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[character]),
+);
 
 function applyConfig(config) {
   if (!config) return;
@@ -111,8 +117,14 @@ function renderMatchScore(roundNumber) {
   if (opponentFriend) label = opponentFriend.name;
   else if (otherId === 'bot') label = 'BOT';
   else if (otherId && letters[otherId]) label = letters[otherId];
-  const roundLabel = roundNumber ? `R${roundNumber} ` : '';
-  $('matchScore').textContent = `${roundLabel}YOU ${mine} : ${theirs} ${label}`.trim();
+  // Each part is a separate span so the score reads at a glance in the HUD:
+  // round in yellow, your goals in green, the opponent's in red.
+  const roundLabel = roundNumber ? `<span class="ms-round">R${roundNumber}</span> ` : '';
+  $('matchScore').innerHTML =
+    `${roundLabel}<span class="ms-you-label">YOU</span> ` +
+    `<span class="ms-you">${mine}</span><span class="ms-sep"> : </span>` +
+    `<span class="ms-them">${theirs}</span> ` +
+    `<span class="ms-name">${escapeHtml(label)}</span>`;
 }
 
 function renderLetters() {
