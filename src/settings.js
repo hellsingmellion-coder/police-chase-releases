@@ -135,6 +135,13 @@ function normalizeAspect(value) {
   return round(clamp(aspect, 0.25, 4), 4);
 }
 
+// "practice" is a single-player room against the built-in bot; anything else is
+// a normal online room. It is fixed when the room is created, like the rest of
+// the settings.
+function normalizeMode(value) {
+  return value === 'practice' ? 'practice' : 'online';
+}
+
 function normalizeRoomConfig(raw) {
   const input = raw || {};
   return {
@@ -144,6 +151,7 @@ function normalizeRoomConfig(raw) {
     ballRadius: normalizeBallRadius(input.ballRadius),
     map: normalizeMap(input.map),
     aspect: normalizeAspect(input.aspect),
+    mode: normalizeMode(input.mode),
   };
 }
 
@@ -165,4 +173,5 @@ module.exports = {
   normalizeBackgroundImage,
   normalizeMap,
   normalizeRoomConfig,
+  normalizeMode,
 };

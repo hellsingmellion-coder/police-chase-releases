@@ -65,6 +65,9 @@ let roomConfig = {
 };
 let letters = {};
 let desiredLetter = null;
+// Practice room against the built-in bot, and the live round scoreboard.
+let practiceMode = false;
+let matchScores = {};
 let cachedMaps = [];
 let draftMap = null;
 let selectedBackground = null;
@@ -96,6 +99,20 @@ function applyConfig(config) {
   loadBackgroundImage(roomConfig.map && roomConfig.map.backgroundImage);
   timeLeft = roomConfig.roundSeconds;
   $('timer').textContent = String(roomConfig.roundSeconds);
+}
+
+// Live score during a round: rounds won by each side, so the result of the
+// previous round is visible while the next one is being played.
+function renderMatchScore(roundNumber) {
+  const mine = matchScores[playerId] || 0;
+  const otherId = Object.keys(matchScores || {}).find((id) => id !== playerId) || opponentId;
+  const theirs = otherId ? (matchScores[otherId] || 0) : 0;
+  let label = 'P2';
+  if (opponentFriend) label = opponentFriend.name;
+  else if (otherId === 'bot') label = 'BOT';
+  else if (otherId && letters[otherId]) label = letters[otherId];
+  const roundLabel = roundNumber ? `R${roundNumber} ` : '';
+  $('matchScore').textContent = `${roundLabel}YOU ${mine} : ${theirs} ${label}`.trim();
 }
 
 function renderLetters() {
@@ -166,6 +183,657 @@ for (const key of ['menuVolume', 'gameVolume', 'sfxVolume']) {
     applyVolumes();
   });
 }
+
+// Settings panel (volumes) and quitting the game. Both are reachable from the
+// lobby and from the match screen, so a player never has to close the window by
+// force while a round is running.
+function openSettings() {
+  applyVolumes();
+  $('settingsModal').classList.remove('hidden');
+}
+
+function closeSettings() {
+  $('settingsModal').classList.add('hidden');
+}
+
+function quitGame() {
+  closeSettings();
+  endCall(true);
+  // Tell the room we left so the other player is not left waiting for a
+  // timeout after this window disappears.
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    try { socket.send(JSON.stringify({ type: 'leave' })); } catch { /* ignore */ }
+  }
+  window.gameApi.quitGame();
+}
+
+$('settingsBtn').addEventListener('click', openSettings);
+$('settingsBtnGame').addEventListener('click', openSettings);
+$('closeSettingsBtn').addEventListener('click', closeSettings);
+$('quitBtn').addEventListener('click', quitGame);
+$('quitBtnGame').addEventListener('click', quitGame);
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  if (!$('settingsModal').classList.contains('hidden')) closeSettings();
+});
+
+// ---------------------------------------------------------------------------
+// Chat and voice call with the other player
+// ---------------------------------------------------------------------------
+// Text messages travel over the room WebSocket that already carries the game
+// state, so the conversation lives exactly as long as the room does. The voice
+// call is a direct peer-to-peer WebRTC connection; only its offer, answer and
+// ICE candidates are relayed by the room server. Both keep working while the
+// settings window is open, because nothing here is tied to the game screen.
+const chatPanel = $('chatPanel');
+const chatMessages = $('chatMessages');
+const chatInput = $('chatInput');
+const remoteAudio = $('remoteAudio');
+const CHAT_MAX_LENGTH = 500;
+// Filled from the main process on startup: STUN is always present, and a TURN
+// server can be added through the PC_TURN_* environment variables without
+// rebuilding the game.
+let rtcConfig = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ],
+};
+
+let inRoom = false;
+let unreadChat = 0;
+let peerConnection = null;
+let localStream = null;
+let remoteStream = null;
+let callState = 'idle'; // idle | calling | ringing | connected
+let callPeerId = null;
+let pendingOffer = null;
+let pendingCandidates = [];
+let micMuted = false;
+
+function setChatVisible(visible) {
+  chatPanel.classList.toggle('hidden', !visible);
+  const toggle = $('chatToggleBtn');
+  toggle.classList.toggle('hidden', !inRoom || visible);
+  if (visible) {
+    unreadChat = 0;
+    toggle.textContent = 'CHAT';
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
+}
+
+function showChat() {
+  inRoom = true;
+  setChatVisible(true);
+}
+
+function hideChat() {
+  inRoom = false;
+  chatPanel.classList.add('hidden');
+  $('chatToggleBtn').classList.add('hidden');
+}
+
+// Windows toast when a message or call arrives while the game is in the
+// background; the in-game panel still shows everything.
+function notify(title, body) {
+  if (document.hasFocus()) return;
+  try {
+    if (typeof Notification !== 'function' || Notification.permission === 'denied') return;
+    const show = () => new Notification(title, { body });
+    if (Notification.permission === 'granted') {
+      show();
+      return;
+    }
+    const request = Notification.requestPermission();
+    if (request && request.then) request.then((permission) => { if (permission === 'granted') show(); });
+  } catch { /* notifications are optional */ }
+}
+
+function appendChatMessage(entry) {
+  const line = document.createElement('div');
+  const mine = entry.from === playerId;
+  line.className = `chat-message${mine ? ' mine' : ''}${entry.system ? ' system' : ''}`;
+  if (entry.system) {
+    const body = document.createElement('span');
+    body.className = 'chat-text';
+    body.textContent = entry.text;
+    line.appendChild(body);
+  } else {
+    const head = document.createElement('div');
+    head.className = 'chat-meta';
+    const author = document.createElement('span');
+    author.className = 'chat-author';
+    author.textContent = mine
+      ? 'YOU'
+      : (entry.from === opponentId && opponentFriend
+        ? opponentFriend.name
+        : (entry.letter || letters[entry.from] || 'FRIEND'));
+    const time = document.createElement('span');
+    time.className = 'chat-time';
+    const when = entry.at ? new Date(entry.at) : new Date();
+    time.textContent = Number.isNaN(when.getTime())
+      ? ''
+      : when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const body = document.createElement('span');
+    body.className = 'chat-text';
+    body.textContent = entry.text;
+    head.append(author, time);
+    line.append(head, body);
+    if (!mine) notify(author.textContent, entry.text);
+  }
+  chatMessages.appendChild(line);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+  if (!entry.system && !mine && chatPanel.classList.contains('hidden')) {
+    unreadChat += 1;
+    $('chatToggleBtn').textContent = `CHAT (${unreadChat})`;
+  }
+}
+
+function sendChat() {
+  const text = chatInput.value.trim().slice(0, CHAT_MAX_LENGTH);
+  if (!text || !socket || socket.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify({ type: 'chat', text }));
+  chatInput.value = '';
+  chatInput.focus();
+}
+
+$('chatForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  sendChat();
+});
+$('chatHideBtn').addEventListener('click', () => setChatVisible(false));
+$('chatToggleBtn').addEventListener('click', () => setChatVisible(true));
+
+function setCallStatus(text) {
+  $('chatCallStatus').textContent = text;
+  $('chatCallText').textContent = text;
+}
+
+function updateCallUi() {
+  const ringing = callState === 'ringing';
+  const inCall = callState === 'calling' || callState === 'connected';
+  const callButton = $('chatCallBtn');
+  $('chatCall').classList.toggle('hidden', !ringing && !inCall);
+  $('callAcceptBtn').classList.toggle('hidden', !ringing);
+  $('callDeclineBtn').classList.toggle('hidden', !ringing);
+  $('callEndBtn').classList.toggle('hidden', !inCall);
+  $('callMuteBtn').classList.toggle('hidden', callState !== 'connected');
+  $('callMuteBtn').textContent = micMuted ? 'UNMUTE' : 'MUTE';
+  callButton.disabled = callState !== 'idle';
+  callButton.textContent = callState === 'idle' ? 'CALL' : 'ON CALL';
+  $('chatCallStatus').textContent = callState === 'connected'
+    ? (micMuted ? 'VOICE ON (MUTED)' : 'VOICE ON')
+    : '';
+  if (ringing) setCallStatus('Incoming voice call');
+  else if (callState === 'calling') setCallStatus('Calling...');
+  else if (callState === 'connected') setCallStatus(micMuted ? 'On call (muted)' : 'On call');
+}
+
+function sendSignal(data) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify({ type: 'rtc-signal', data }));
+  return true;
+}
+
+function closePeer() {
+  if (peerConnection) {
+    const connection = peerConnection;
+    peerConnection = null;
+    clearTimeout(connection.reconnectTimer);
+    connection.onicecandidate = null;
+    connection.ontrack = null;
+    connection.onconnectionstatechange = null;
+    try { connection.close(); } catch { /* ignore */ }
+  }
+  pendingOffer = null;
+  pendingCandidates = [];
+  remoteStream = null;
+  try { remoteAudio.srcObject = null; } catch { /* ignore */ }
+  if (localStream) {
+    for (const track of localStream.getTracks()) {
+      try { track.stop(); } catch { /* ignore */ }
+    }
+    localStream = null;
+  }
+  micMuted = false;
+}
+
+function buildPeer() {
+  peerConnection = new RTCPeerConnection(rtcConfig);
+  remoteStream = new MediaStream();
+  remoteAudio.srcObject = remoteStream;
+  const connection = peerConnection;
+  connection.ontrack = (event) => {
+    remoteStream.addTrack(event.track);
+    const promise = remoteAudio.play();
+    if (promise && promise.catch) promise.catch(() => {});
+  };
+  connection.onicecandidate = (event) => {
+    if (event.candidate) sendSignal({ kind: 'ice', candidate: event.candidate });
+  };
+  connection.onconnectionstatechange = () => {
+    if (peerConnection !== connection) return;
+    const state = connection.connectionState;
+    if (state === 'connected') {
+      clearTimeout(connection.reconnectTimer);
+      connection.reconnectTimer = null;
+      if (callState !== 'connected') {
+        callState = 'connected';
+        updateCallUi();
+      }
+    } else if (state === 'failed') {
+      appendChatMessage({ system: true, text: 'The voice call failed to connect.' });
+      endCall(true);
+    } else if (state === 'disconnected') {
+      // A short network hiccup must not end the call: gather new candidates and
+      // only give up when the link is still down after a while.
+      if (connection.reconnectTimer) return;
+      setCallStatus('Reconnecting the call...');
+      try { connection.restartIce(); } catch { /* not supported by this build */ }
+      connection.reconnectTimer = setTimeout(() => {
+        if (peerConnection === connection && connection.connectionState !== 'connected') {
+          endCall(true);
+        }
+      }, 15000);
+    }
+  };
+  if (localStream) {
+    for (const track of localStream.getTracks()) connection.addTrack(track, localStream);
+  }
+  return connection;
+}
+
+async function flushCandidates() {
+  const queued = pendingCandidates;
+  pendingCandidates = [];
+  for (const candidate of queued) {
+    try { await peerConnection.addIceCandidate(candidate); } catch { /* stale */ }
+  }
+}
+
+async function startCall() {
+  if (callState !== 'idle' || !socket || socket.readyState !== WebSocket.OPEN) return;
+  callPeerId = null;
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    appendChatMessage({ system: true, text: 'Microphone unavailable. Allow microphone access to call.' });
+    return;
+  }
+  buildPeer();
+  callState = 'calling';
+  updateCallUi();
+  try {
+    const offer = await peerConnection.createOffer();
+    await peerConnection.setLocalDescription(offer);
+    sendSignal({ kind: 'offer', sdp: peerConnection.localDescription });
+  } catch {
+    appendChatMessage({ system: true, text: 'Could not start the voice call.' });
+    endCall(true);
+  }
+}
+
+async function acceptCall() {
+  if (callState !== 'ringing' || !pendingOffer) return;
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    appendChatMessage({ system: true, text: 'Microphone unavailable. The call was declined.' });
+    sendSignal({ kind: 'hangup' });
+    endCall(false);
+    return;
+  }
+  buildPeer();
+  try {
+    await peerConnection.setRemoteDescription(pendingOffer);
+    pendingOffer = null;
+    await flushCandidates();
+    const answer = await peerConnection.createAnswer();
+    await peerConnection.setLocalDescription(answer);
+    sendSignal({ kind: 'answer', sdp: peerConnection.localDescription });
+    callState = 'connected';
+    updateCallUi();
+  } catch {
+    sendSignal({ kind: 'hangup' });
+    appendChatMessage({ system: true, text: 'Could not answer the voice call.' });
+    endCall(false);
+  }
+}
+
+function endCall(notify) {
+  const hadCall = callState !== 'idle' || Boolean(peerConnection);
+  if (notify && hadCall) sendSignal({ kind: 'hangup' });
+  closePeer();
+  callState = 'idle';
+  callPeerId = null;
+  if (hadCall) updateCallUi();
+}
+
+function toggleMute() {
+  if (!localStream) return;
+  micMuted = !micMuted;
+  for (const track of localStream.getAudioTracks()) track.enabled = !micMuted;
+  updateCallUi();
+}
+
+async function handleSignal(message) {
+  const data = message && message.data;
+  if (!data || typeof data.kind !== 'string') return;
+  switch (data.kind) {
+    case 'offer': {
+      if (callState === 'connected') {
+        sendSignal({ kind: 'busy' });
+        return;
+      }
+      if (callState === 'calling') {
+        // Both sides pressed CALL at once. The lower player id keeps its call
+        // and the other side drops its own offer and rings instead.
+        if (String(playerId) < String(message.from)) {
+          sendSignal({ kind: 'busy' });
+          return;
+        }
+        endCall(false);
+      }
+      callPeerId = message.from;
+      pendingOffer = data.sdp;
+      pendingCandidates = [];
+      callState = 'ringing';
+      updateCallUi();
+      notify('Voice call', 'Your friend is calling you in Police Chase.');
+      return;
+    }
+    case 'answer':
+      if (!peerConnection || callState !== 'calling') return;
+      try {
+        await peerConnection.setRemoteDescription(data.sdp);
+        await flushCandidates();
+        callState = 'connected';
+        updateCallUi();
+      } catch {
+        endCall(true);
+      }
+      return;
+    case 'ice':
+      if (!data.candidate || callState === 'idle') return;
+      if (peerConnection && peerConnection.remoteDescription) {
+        try { await peerConnection.addIceCandidate(data.candidate); } catch { /* stale */ }
+      } else {
+        pendingCandidates.push(data.candidate);
+      }
+      return;
+    case 'hangup':
+      if (callState !== 'idle') {
+        appendChatMessage({ system: true, text: 'The voice call ended.' });
+        endCall(false);
+      }
+      return;
+    case 'busy':
+      appendChatMessage({ system: true, text: 'Your friend is already on another call.' });
+      endCall(false);
+      return;
+    default:
+      return;
+  }
+}
+
+$('chatCallBtn').addEventListener('click', startCall);
+$('callAcceptBtn').addEventListener('click', acceptCall);
+$('callDeclineBtn').addEventListener('click', () => {
+  sendSignal({ kind: 'hangup' });
+  endCall(false);
+});
+$('callEndBtn').addEventListener('click', () => endCall(true));
+$('callMuteBtn').addEventListener('click', toggleMute);
+
+function resetChat() {
+  endCall(false);
+  hideChat();
+  chatMessages.textContent = '';
+  chatInput.value = '';
+  unreadChat = 0;
+  $('chatToggleBtn').textContent = 'CHAT';
+  opponentId = null;
+  opponentFriend = null;
+  opponentLookupDone = false;
+  $('chatFriendLabel').textContent = '';
+  $('chatAddFriendBtn').classList.add('hidden');
+  updateCallUi();
+  renderFriends();
+}
+
+// ---------------------------------------------------------------------------
+// Persistent friends
+// ---------------------------------------------------------------------------
+// Every installation has a permanent id, so a short friend code derived from it
+// is stable across rooms and restarts. Friends are stored in the game database
+// (the same file as the statistics) and recognised when they join a room.
+const MAX_FRIEND_NAME = 24;
+let friends = [];
+let myFriendCode = '';
+let opponentId = null;
+let opponentFriend = null;
+let opponentLookupDone = false;
+let friendModalConfirm = null;
+
+function setFriendStatus(text) {
+  $('friendStatus').textContent = text || '';
+}
+
+function friendRowElement(friend) {
+  const row = document.createElement('div');
+  row.className = 'friend-row';
+
+  const info = document.createElement('div');
+  info.className = 'friend-info';
+  const name = document.createElement('span');
+  name.className = 'friend-name';
+  name.textContent = friend.name;
+  const code = document.createElement('span');
+  code.className = 'friend-code';
+  code.textContent = friend.code;
+  info.append(name, code);
+  if (friend.playerId && friend.playerId === opponentId) {
+    const badge = document.createElement('span');
+    badge.className = 'friend-badge';
+    badge.textContent = 'IN ROOM';
+    info.appendChild(badge);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'friend-actions';
+  const renameButton = document.createElement('button');
+  renameButton.textContent = 'RENAME';
+  renameButton.addEventListener('click', () => {
+    openFriendNameModal({
+      title: 'RENAME FRIEND',
+      info: `Currently saved as "${friend.name}".`,
+      initial: friend.name,
+      confirmLabel: 'SAVE',
+      onConfirm: async (value) => {
+        await window.gameApi.renameFriend(friend.id, value);
+        await refreshFriends();
+        if (opponentFriend && opponentFriend.id === friend.id) {
+          opponentFriend.name = value;
+          $('chatFriendLabel').textContent = value;
+        }
+        setFriendStatus('Friend renamed.');
+      },
+    });
+  });
+  const removeButton = document.createElement('button');
+  removeButton.textContent = 'REMOVE';
+  removeButton.addEventListener('click', async () => {
+    await window.gameApi.deleteFriend(friend.id);
+    if (opponentFriend && opponentFriend.id === friend.id) {
+      opponentFriend = null;
+      $('chatFriendLabel').textContent = '';
+      $('chatAddFriendBtn').classList.toggle('hidden', !opponentId);
+    }
+    await refreshFriends();
+    setFriendStatus(`${friend.name} removed from your friends.`);
+  });
+  actions.append(renameButton, removeButton);
+  row.append(info, actions);
+  return row;
+}
+
+function renderFriends() {
+  const list = $('friendsList');
+  list.textContent = '';
+  if (!friends.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No friends yet. Add one by code, or press +FRIEND during a room.';
+    list.appendChild(empty);
+    return;
+  }
+  for (const friend of friends) list.appendChild(friendRowElement(friend));
+}
+
+async function refreshFriends() {
+  try {
+    friends = await window.gameApi.listFriends();
+  } catch {
+    friends = [];
+  }
+  renderFriends();
+}
+
+function openFriendNameModal(options) {
+  const {
+    title = 'ADD FRIEND',
+    info = '',
+    initial = '',
+    confirmLabel = 'ADD FRIEND',
+    onConfirm,
+  } = options || {};
+  $('friendModalTitle').textContent = title;
+  $('friendModalInfo').textContent = info;
+  $('friendModalInput').value = initial;
+  $('friendModalError').textContent = '';
+  $('friendModalOk').textContent = confirmLabel;
+  friendModalConfirm = onConfirm;
+  $('friendModal').classList.remove('hidden');
+  $('friendModalInput').focus();
+  $('friendModalInput').select();
+}
+
+function closeFriendModal() {
+  $('friendModal').classList.add('hidden');
+  friendModalConfirm = null;
+}
+
+$('friendModalCancel').addEventListener('click', closeFriendModal);
+$('friendModalOk').addEventListener('click', () => {
+  const value = $('friendModalInput').value.trim().replace(/\s+/g, ' ').slice(0, MAX_FRIEND_NAME);
+  if (!value) {
+    $('friendModalError').textContent = 'Enter a name for your friend.';
+    return;
+  }
+  const action = friendModalConfirm;
+  closeFriendModal();
+  if (action) action(value);
+});
+$('friendModalInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') $('friendModalOk').click();
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  if (!$('friendModal').classList.contains('hidden')) closeFriendModal();
+});
+
+async function addFriendByCode() {
+  const name = $('friendNameInput').value.trim();
+  const code = $('friendCodeInput').value.trim();
+  if (!name) {
+    setFriendStatus('Enter a name for your friend.');
+    return;
+  }
+  const saved = await window.gameApi.addFriend({ name, code });
+  if (!saved) {
+    setFriendStatus('Enter a valid friend code (at least 4 letters or digits).');
+    return;
+  }
+  $('friendNameInput').value = '';
+  $('friendCodeInput').value = '';
+  await refreshFriends();
+  setFriendStatus(`${saved.name} added to your friends.`);
+}
+
+$('addFriendBtn').addEventListener('click', addFriendByCode);
+$('friendNameInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') addFriendByCode();
+});
+$('copyFriendCodeBtn').addEventListener('click', () => {
+  if (!myFriendCode) return;
+  copyText(myFriendCode);
+  $('copyFriendCodeBtn').textContent = 'COPIED!';
+  setTimeout(() => { $('copyFriendCodeBtn').textContent = 'COPY'; }, 1500);
+});
+
+// The room tells us who the other player is; their permanent id is matched
+// against the saved friends so their real name replaces the generic label.
+function detectOpponent(ids) {
+  const list = ids || Object.keys(letters || {});
+  const other = list.find((id) => id && id !== playerId);
+  updateOpponent(other || null);
+}
+
+function updateOpponent(id) {
+  if (id === opponentId) return;
+  opponentId = id;
+  opponentFriend = null;
+  opponentLookupDone = false;
+  $('chatFriendLabel').textContent = '';
+  $('chatAddFriendBtn').classList.toggle('hidden', !id);
+  renderFriends();
+  if (id) lookupOpponentFriend();
+}
+
+async function lookupOpponentFriend() {
+  const id = opponentId;
+  if (!id || opponentLookupDone) return;
+  opponentLookupDone = true;
+  try {
+    opponentFriend = await window.gameApi.friendForPlayer(id);
+  } catch {
+    opponentFriend = null;
+  }
+  if (opponentId !== id) return;
+  const known = Boolean(opponentFriend);
+  $('chatAddFriendBtn').classList.toggle('hidden', known);
+  if (known) {
+    $('chatFriendLabel').textContent = opponentFriend.name;
+    appendChatMessage({ system: true, text: `${opponentFriend.name} is in this room.` });
+  }
+  renderFriends();
+}
+
+$('chatAddFriendBtn').addEventListener('click', () => {
+  if (!opponentId) return;
+  const currentLetter = letters[opponentId];
+  openFriendNameModal({
+    title: 'ADD FRIEND',
+    info: currentLetter
+      ? `Save player ${currentLetter} so you recognise each other in later rooms.`
+      : 'Save this player so you recognise each other in later rooms.',
+    initial: '',
+    confirmLabel: 'ADD FRIEND',
+    onConfirm: async (name) => {
+      const saved = await window.gameApi.addFriend({ name, playerId: opponentId });
+      if (!saved) {
+        appendChatMessage({ system: true, text: 'Could not save that friend.' });
+        return;
+      }
+      opponentFriend = saved;
+      $('chatAddFriendBtn').classList.add('hidden');
+      $('chatFriendLabel').textContent = saved.name;
+      appendChatMessage({ system: true, text: `${saved.name} saved to your friends.` });
+      await refreshFriends();
+    },
+  });
+});
 
 function startMusic(audio) {
   const promise = audio.play();
@@ -331,6 +999,47 @@ $('createBtn').addEventListener('click', () => {
   });
 });
 
+$('practiceBtn').addEventListener('click', () => {
+  showError('');
+  showLetterPrompt({
+    message: 'Practice against the bot. Your ball will display this letter.',
+    initial: desiredLetter,
+    onConfirm: () => startPractice(),
+  });
+});
+
+// Practice uses the same local room server without a Cloudflare tunnel, so the
+// bot can be played offline and immediately.
+async function startPractice() {
+  const roundSeconds = Number($('duration').value);
+  if (!Number.isInteger(roundSeconds) || roundSeconds < 1 || roundSeconds > 3600) {
+    showError('Duration must be a whole number from 1 to 3600 seconds.');
+    return;
+  }
+  const settings = {
+    roundSeconds,
+    ballRadius: radiusFromControls(),
+    map: roomMapData(),
+    aspect: canvas.width / canvas.height,
+  };
+  manualDisconnect = false;
+  practiceMode = true;
+  isHost = false;
+  $('hostSetup').classList.add('hidden');
+  $('hostPanel').classList.add('hidden');
+  $('joinPanel').classList.add('hidden');
+  $('joinStatus').textContent = 'Starting practice against the bot...';
+  try {
+    const result = await window.gameApi.createPracticeRoom(settings);
+    baseSocketUrl = result.localWebsocketUrl;
+    await openSocket(baseSocketUrl);
+  } catch (error) {
+    practiceMode = false;
+    $('joinStatus').textContent = '';
+    showError(`Could not start practice: ${error.message || error}`);
+  }
+}
+
 $('startRoomBtn').addEventListener('click', createRoomWithSettings);
 
 async function createRoomWithSettings() {
@@ -450,6 +1159,7 @@ async function openSocket(url) {
 
   socket.onopen = () => {
     $('connection').textContent = 'Connected';
+    showChat();
     if (isHost) {
       $('hostStatus').textContent = 'Connected. Waiting for Player 2...';
     } else {
@@ -466,6 +1176,7 @@ async function openSocket(url) {
 
   socket.onclose = () => {
     $('connection').textContent = 'Disconnected';
+    endCall(false);
     if (isHost) $('hostStatus').textContent = 'Connection lost. Reconnecting...';
     if (!manualDisconnect) scheduleReconnect();
   };
@@ -477,6 +1188,7 @@ async function openSocket(url) {
 
 function leaveRoom() {
   const leaving = socket;
+  endCall(true);
   manualDisconnect = true;
   clearTimeout(reconnectTimer);
   if (leaving) {
@@ -507,9 +1219,29 @@ function leaveRoom() {
   setMusicMode('menu');
   setScreen('lobby');
   showError('');
+  practiceMode = false;
+  matchScores = {};
+  $('matchScore').textContent = '';
+  resetChat();
 }
 
 $('leaveBtn').addEventListener('click', leaveRoom);
+
+// BACK TO MENU while the room is still waiting for the second player: closes
+// the room, stops the tunnel and returns to a clean lobby.
+async function backToMenu() {
+  closeSettings();
+  leaveRoom();
+  try { await window.gameApi.closeRoom(); } catch { /* ignore */ }
+  $('hostSetup').classList.add('hidden');
+  $('hostPanel').classList.add('hidden');
+  $('joinPanel').classList.add('hidden');
+  $('inviteLink').value = '';
+  $('startRoomBtn').disabled = false;
+  $('hostStatus').textContent = '';
+}
+
+$('backBtn').addEventListener('click', backToMenu);
 
 function handleMessage(message) {
   // Messages already queued when RETURN TO MENU closes the socket must not
@@ -522,6 +1254,7 @@ function handleMessage(message) {
       applyConfig(message.config);
       letters = message.letters || letters;
       renderLetters();
+      detectOpponent();
       $('role').textContent = myRole === 'police' ? 'POLICE (blue)' : 'CRIMINAL (red)';
       // The letter is chosen before joining and confirmed by the server here.
       if (desiredLetter && socket && socket.readyState === WebSocket.OPEN) {
@@ -534,6 +1267,13 @@ function handleMessage(message) {
     case 'letters':
       letters = message.letters || {};
       renderLetters();
+      detectOpponent();
+      break;
+    case 'chat':
+      appendChatMessage(message);
+      break;
+    case 'rtc-signal':
+      handleSignal(message);
       break;
     case 'letter_error': {
       showError(message.message || 'That letter was not accepted.');
@@ -580,6 +1320,9 @@ function handleMessage(message) {
         roles[player.id] = player.role;
         authoritative.set(player.id, { x: player.x, y: player.y });
       }
+      detectOpponent(message.players.map((player) => player.id));
+      matchScores = message.scores || {};
+      renderMatchScore(message.round);
       if (message.players.find((player) => player.id === playerId)) {
         myRole = roles[playerId];
         $('role').textContent = myRole === 'police' ? 'POLICE (blue)' : 'CRIMINAL (red)';
@@ -594,6 +1337,8 @@ function handleMessage(message) {
     case 'result': {
       playResultSound(message);
       setMusicMode('menu');
+      matchScores = message.scores || matchScores;
+      renderMatchScore(message.round);
       const myCurrentRole = (message.roles && message.roles[playerId]) || myRole;
       $('winner').textContent =
         (message.winner === myCurrentRole ? 'YOU WIN' : 'YOU LOSE') +
@@ -601,6 +1346,7 @@ function handleMessage(message) {
       $('winner').classList.remove('hidden');
       if (message.matchId && !recordedMatches.has(message.matchId)) {
         recordedMatches.add(message.matchId);
+        if (message.practice || practiceMode) break;
         window.gameApi.recordResult({
           matchId: message.matchId,
           winnerId: message.winnerId,
@@ -616,6 +1362,22 @@ function handleMessage(message) {
   }
 }
 
+// Pointer updates are batched to at most one message every POINTER_INTERVAL ms.
+// The server is authoritative but does not need hundreds of packets per second,
+// which used to flood the Cloudflare tunnel on fast mouse movement.
+const POINTER_INTERVAL = 33;
+let pendingPointer = null;
+let pointerTimer = null;
+
+function flushPointer() {
+  pointerTimer = null;
+  if (!pendingPointer) return;
+  const position = pendingPointer;
+  pendingPointer = null;
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify({ type: 'position', x: position.x, y: position.y }));
+}
+
 function reportPointer(event) {
   if (!socket || socket.readyState !== WebSocket.OPEN || !myRole) return;
   const rect = canvas.getBoundingClientRect();
@@ -624,11 +1386,8 @@ function reportPointer(event) {
   // the local prediction and the network message in the same normalized units.
   const normalized = { x: point.x / canvas.width, y: point.y / canvas.height };
   localPosition = normalized;
-  socket.send(JSON.stringify({
-    type: 'position',
-    x: normalized.x,
-    y: normalized.y,
-  }));
+  pendingPointer = normalized;
+  if (!pointerTimer) pointerTimer = setTimeout(flushPointer, POINTER_INTERVAL);
 }
 
 canvas.addEventListener('pointermove', reportPointer);
@@ -1221,6 +1980,9 @@ function draw() {
 requestAnimationFrame(draw);
 
 (async () => {
+  try {
+    rtcConfig = await window.gameApi.getRtcConfig();
+  } catch { /* keep the built-in STUN servers */ }
   applyVolumes();
   setMusicMode('menu');
   playerId = await window.gameApi.getPlayerId();
@@ -1228,4 +1990,7 @@ requestAnimationFrame(draw);
   updateSizeControls();
   await refreshMapSelect();
   selectBackgroundFromMap();
+  myFriendCode = await window.gameApi.getFriendCode();
+  $('myFriendCode').textContent = myFriendCode;
+  await refreshFriends();
 })();

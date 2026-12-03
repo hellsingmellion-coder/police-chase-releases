@@ -1,12 +1,13 @@
 {
   "name": "police-chase",
-  "version": "1.0.7",
+  "version": "1.1.5",
   "description": "Minimal two-player online Police vs Criminal desktop game",
   "author": "Police Chase",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node test/server.test.js",
+    "test:ui": "node scripts/ui-smoke.js",
     "dist": "electron-builder --win nsis",
     "manifest": "node scripts/build-manifest.js",
     "icon": "node scripts/icon-from-image.js",
@@ -50,7 +51,9 @@
     "protocols": [
       {
         "name": "Police Chase Invitation",
-        "schemes": ["policechase"]
+        "schemes": [
+          "policechase"
+        ]
       }
     ],
     "win": {

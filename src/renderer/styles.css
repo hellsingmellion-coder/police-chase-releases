@@ -173,6 +173,15 @@ label { display: block; margin-bottom: 6px; color: #a9bad2; font-size: 12px; }
 }
 #timer { font-size: 22px; color: #fff; text-shadow: 0 0 12px rgba(255, 255, 255, .35); }
 #letters { color: #ffd166; text-shadow: 0 0 10px rgba(255, 209, 102, .35); }
+#matchScore { color: #9fc1ff; letter-spacing: 1px; }
+.practice-button {
+  background: linear-gradient(180deg, #1d3a2c, #11241b);
+  border-color: #2f6b4b;
+}
+.practice-button:hover {
+  background: linear-gradient(180deg, #285239, #173326);
+  border-color: #4fbf88;
+}
 .leave-button {
   position: absolute;
   left: 16px;
@@ -185,6 +194,13 @@ label { display: block; margin-bottom: 6px; color: #a9bad2; font-size: 12px; }
   padding: 8px 14px;
 }
 .leave-button:hover { background: linear-gradient(180deg, #6b2d41, #3a1725); border-color: #ff7a8b; }
+.leave-button.settings {
+  left: auto;
+  right: 16px;
+  background: linear-gradient(180deg, #1c2940, #111a2b);
+  border-color: var(--line);
+}
+.leave-button.settings:hover { background: linear-gradient(180deg, #244066, #172747); border-color: var(--accent); }
 #winner {
   position: absolute;
   inset: 0;
@@ -237,3 +253,144 @@ label { display: block; margin-bottom: 6px; color: #a9bad2; font-size: 12px; }
 }
 .tool.active { box-shadow: 0 0 0 1px rgba(255, 255, 255, .14); }
 #letterInput { flex: 0 0 80px; text-align: center; font-size: 24px; text-transform: uppercase; }
+
+/* Persistent friends list in the lobby. */
+.friend-code-big {
+  color: #ffd166;
+  letter-spacing: 2px;
+  font-size: 14px;
+}
+.friend-hint { color: #7d90ab; margin-left: 6px; }
+.mini-button {
+  padding: 3px 8px;
+  font-size: 10px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.friends-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 8px 0 4px;
+  max-height: 130px;
+  overflow-y: auto;
+}
+.friends-list .muted { margin: 0; }
+.friend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(20, 32, 52, .5);
+  font-size: 12px;
+}
+.friend-info { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.friend-name { color: #eaf3ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.friend-code { color: #8fa6c4; font-size: 11px; letter-spacing: 1px; }
+.friend-badge {
+  color: #86e6a8;
+  border: 1px solid rgba(134, 230, 168, .4);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 9px;
+  letter-spacing: .5px;
+}
+.friend-actions { display: flex; gap: 4px; flex: 0 0 auto; }
+.friend-actions button { padding: 3px 7px; font-size: 10px; }
+.chat-friend-label {
+  color: #ffd166;
+  font-size: 10px;
+  letter-spacing: .5px;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------------------
+   Chat and voice call: a small translucent dock on the right edge. It is above
+   every modal (including SETTINGS) so the conversation never disappears and the
+   socket/voice connection is never interrupted by opening settings.
+   --------------------------------------------------------------------------- */
+.chat-panel {
+  position: fixed;
+  top: 68px;
+  right: 12px;
+  z-index: 40;
+  width: min(272px, 44vw);
+  max-height: 58vh;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid rgba(90, 125, 175, .35);
+  border-radius: 8px;
+  background: rgba(6, 12, 24, .74);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+  font-size: 12px;
+}
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #9fb6d6;
+  letter-spacing: 1px;
+  font-size: 11px;
+}
+.chat-title { flex: 1; color: #dbe8fa; }
+.chat-call-status { color: #86e6a8; font-size: 10px; }
+.chat-hide {
+  padding: 3px 7px;
+  font-size: 10px;
+  letter-spacing: .5px;
+  background: transparent;
+  border-color: rgba(90, 125, 175, .4);
+  box-shadow: none;
+}
+.chat-messages {
+  flex: 1;
+  min-height: 64px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+  color: #dce8f8;
+  scrollbar-width: thin;
+}
+.chat-message { display: flex; flex-direction: column; gap: 1px; word-break: break-word; }
+.chat-meta { display: flex; gap: 6px; align-items: baseline; font-size: 10px; color: #8fa6c4; }
+.chat-message.mine .chat-author { color: #7fb3ff; }
+.chat-author { color: #ffd166; letter-spacing: .5px; }
+.chat-time { color: #6f86a5; }
+.chat-text { line-height: 1.35; }
+.chat-message.system .chat-text, .chat-message.system { color: #96b4d8; font-style: italic; }
+.chat-call {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid rgba(134, 230, 168, .3);
+  border-radius: 6px;
+  background: rgba(20, 48, 34, .5);
+  color: #b6f0cc;
+}
+.chat-call-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.chat-call-actions button { padding: 4px 8px; font-size: 10px; }
+.chat-form { display: flex; gap: 4px; align-items: center; }
+.chat-form input { padding: 6px 8px; font-size: 12px; }
+.chat-form button { padding: 6px 8px; font-size: 10px; letter-spacing: .5px; }
+.chat-form button:disabled { opacity: .5; }
+.chat-toggle {
+  position: fixed;
+  top: 68px;
+  right: 12px;
+  z-index: 40;
+  padding: 6px 10px;
+  font-size: 11px;
+}
+#remoteAudio { display: none; }

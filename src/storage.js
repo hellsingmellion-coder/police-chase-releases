@@ -27,6 +27,15 @@ function openDatabase(dbPath) {
       data TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS friends (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      player_id TEXT,
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT,
+      meetings INTEGER NOT NULL DEFAULT 0
+    );
   `);
   return db;
 }
@@ -121,6 +130,98 @@ function createStorage(dbPath) {
     return result.changes > 0;
   }
 
+  // Friends live beside the statistics. A friend is identified by the short
+  // code derived from the other player's permanent id, so two players can
+  // recognise each other in later rooms without a central account server.
+  function friendCodeFor(playerId) {
+    const hex = String(playerId || '').replace(/[^0-9a-f]/gi, '').toUpperCase();
+    return (hex + '00000000').slice(0, 8);
+  }
+
+  function normalizeFriendCode(value) {
+    return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+  }
+
+  function friendName(value) {
+    return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+  }
+
+  function friendRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      code: row.code,
+      name: row.name,
+      playerId: row.player_id || null,
+      createdAt: row.created_at,
+      lastSeenAt: row.last_seen_at || null,
+      meetings: row.meetings || 0,
+    };
+  }
+
+  function getFriendCode() {
+    return friendCodeFor(getPlayerId());
+  }
+
+  function listFriends() {
+    return db.prepare('SELECT * FROM friends ORDER BY name COLLATE NOCASE').all().map(friendRow);
+  }
+
+  function addFriend(friend) {
+    const name = friendName(friend && friend.name);
+    const playerId = friend && typeof friend.playerId === 'string' && friend.playerId
+      ? friend.playerId
+      : null;
+    const code = playerId
+      ? friendCodeFor(playerId)
+      : normalizeFriendCode(friend && friend.code);
+    if (!name || code.length < 4) return null;
+    const existing = db.prepare('SELECT * FROM friends WHERE code = ?').get(code);
+    if (existing) {
+      // The same person added twice is a rename, not a duplicate entry.
+      db.prepare('UPDATE friends SET name = ?, player_id = COALESCE(?, player_id) WHERE id = ?')
+        .run(name, playerId, existing.id);
+      return friendRow({ ...existing, name, player_id: existing.player_id || playerId });
+    }
+    const id = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    db.prepare('INSERT INTO friends (id, code, name, player_id, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(id, code, name, playerId, createdAt);
+    return friendRow({ id, code, name, player_id: playerId, created_at: createdAt });
+  }
+
+  function renameFriend(id, name) {
+    const clean = friendName(name);
+    if (!clean) return false;
+    const result = db.prepare('UPDATE friends SET name = ? WHERE id = ?').run(clean, id);
+    return result.changes > 0;
+  }
+
+  function deleteFriend(id) {
+    const result = db.prepare('DELETE FROM friends WHERE id = ?').run(id);
+    return result.changes > 0;
+  }
+
+  // Called when a player joins the room: returns their saved friend record and
+  // records that they were seen. Matching works by permanent id or by code, so
+  // a friend added from their code is recognised once they join.
+  function friendForPlayerId(playerId) {
+    if (!playerId) return null;
+    const code = friendCodeFor(playerId);
+    const row = db.prepare('SELECT * FROM friends WHERE player_id = ? OR code = ?')
+      .get(playerId, code);
+    if (!row) return null;
+    const seenAt = new Date().toISOString();
+    db.prepare('UPDATE friends SET last_seen_at = ?, meetings = meetings + 1, player_id = COALESCE(player_id, ?) WHERE id = ?')
+      .run(seenAt, playerId, row.id);
+    return friendRow({
+      ...row,
+      last_seen_at: seenAt,
+      meetings: (row.meetings || 0) + 1,
+      player_id: row.player_id || playerId,
+    });
+  }
+
   function backup(destination) {
     db.close();
     fs.copyFileSync(dbPath, destination);
@@ -143,6 +244,12 @@ function createStorage(dbPath) {
     saveMap,
     renameMap,
     deleteMap,
+    getFriendCode,
+    listFriends,
+    addFriend,
+    renameFriend,
+    deleteFriend,
+    friendForPlayerId,
     backup,
     restore,
     close: () => db.close(),

@@ -44,19 +44,46 @@ function findAsset(release, predicate) {
   return assets.find(predicate) || null;
 }
 
-async function checkForUpdates(currentVersion) {
-  let release;
+function setupAsset(release) {
+  return findAsset(release, (item) => /setup/i.test(item.name) && /\.exe$/i.test(item.name))
+    || findAsset(release, (item) => /\.exe$/i.test(item.name));
+}
+
+async function latestRelease() {
   try {
-    release = await fetchJson(`${API_ROOT}/releases/latest`);
+    return await fetchJson(`${API_ROOT}/releases/latest`);
   } catch (error) {
     if (!String(error.message).includes('404')) throw error;
     return null;
   }
+}
+
+// A broken release (missing or placeholder installer asset) must not stop the
+// game from updating forever: fall back to the newest listed release that
+// actually has an installer.
+async function firstUsableRelease() {
+  let releases = [];
+  try {
+    releases = await fetchJson(`${API_ROOT}/releases?per_page=10`);
+  } catch (error) {
+    return null;
+  }
+  if (!Array.isArray(releases)) return null;
+  for (const release of releases) {
+    if (release && (release.draft || release.prerelease)) continue;
+    if (setupAsset(release)) return release;
+  }
+  return null;
+}
+
+async function checkForUpdates(currentVersion) {
+  let release = await latestRelease();
+  if (release && !setupAsset(release)) release = await firstUsableRelease();
+  if (!release) return null;
   const version = String(release.tag_name || '').replace(/^v/i, '');
   if (!version || !isNewer(version, currentVersion)) return null;
 
-  const fullAsset = findAsset(release, (item) => /setup/i.test(item.name) && /\.exe$/i.test(item.name))
-    || findAsset(release, (item) => /\.exe$/i.test(item.name));
+  const fullAsset = setupAsset(release);
   if (!fullAsset) return null;
 
   const result = {
@@ -224,11 +251,16 @@ function installFull(update, onLog) {
   return downloadFile(update.downloadUrl, installerPath, update.size, (percent) => {
     onLog(`Downloading update: ${percent}%`);
   }).then(() => {
+    // The installer must keep the current install directory. Without /D the
+    // NSIS installer falls back to the default per-user folder, which would
+    // leave a second copy on C: when the game lives on another drive.
+    const installDir = appRoot();
     onLog('Installing the update and restarting the game...');
     runBatch([
       '@echo off',
       'ping 127.0.0.1 -n 3 >nul',
-      `${quote(installerPath)} /S`,
+      // NSIS reads /D= unquoted and last on the line, spaces included.
+      `${quote(installerPath)} /S /D=${installDir}`,
       `start "" ${restartCommand()}`,
     ]);
   });

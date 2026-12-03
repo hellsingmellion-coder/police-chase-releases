@@ -97,11 +97,37 @@ app.whenReady().then(() => {
     }).catch((error) => console.error('Update check failed:', error));
   }, 1500);
 
+  // Quit from the game itself: the window closes, the room server and the
+  // Cloudflare tunnel are stopped by the window-all-closed handler below.
+  ipcMain.on('quit-game', () => app.quit());
+
   ipcMain.handle('get-stats', () => storage.getStats());
   ipcMain.handle('get-player-id', () => storage.getPlayerId());
 
   ipcMain.handle('record-result', (_event, result) => {
     const playerId = storage.getPlayerId();
+    // When this computer hosts the room, the round result comes from the room
+    // server's own record instead of whatever the renderer claims. Practice
+    // rounds never enter the statistics.
+    if (activeRoom && result && result.matchId) {
+      const verified = activeRoom.server.getResult(result.matchId);
+      if (!verified || verified.practice) return false;
+      const role = verified.roles[playerId];
+      if (!role) return false;
+      const won = verified.winnerId === playerId;
+      return storage.recordMatch({
+        matchId: verified.matchId,
+        playerId,
+        roomId: verified.roomId,
+        role,
+        result: won ? 'win' : 'loss',
+        captures: won && role === 'police',
+        escapes: won && role === 'criminal',
+        playedAt: verified.playedAt,
+      });
+    }
+    // Guest: the authoritative server belongs to the other player, so the
+    // result arrives through the room connection as before.
     const won = result && result.winnerId === playerId;
     return storage.recordMatch({
       matchId: result.matchId,
@@ -152,6 +178,52 @@ app.whenReady().then(() => {
     }
   });
 
+  // Single-player room against the built-in bot: no tunnel is needed because
+  // nobody connects from outside.
+  ipcMain.handle('create-practice-room', async (_event, requestedSettings) => {
+    const config = normalizeRoomConfig({ ...(requestedSettings || {}), mode: 'practice' });
+    if (activeRoom) closeRoom();
+    const roomId = crypto.randomBytes(6).toString('hex');
+    const key = crypto.randomBytes(12).toString('hex');
+    try {
+      const server = await createGameServer({
+        roomId,
+        key,
+        config,
+        onLog: (text) => send('log', text),
+      });
+      activeRoom = { server, tunnel: null, roomId, key };
+      const query = new URLSearchParams({ room: roomId, key });
+      return {
+        practice: true,
+        roomId,
+        config,
+        localWebsocketUrl: `ws://127.0.0.1:${server.port}/ws?${query.toString()}`,
+      };
+    } catch (error) {
+      closeRoom();
+      throw error;
+    }
+  });
+
+  // A voice call needs STUN always, and TURN when the two players are behind
+  // strict NAT. TURN credentials are never shipped in the app: they are read
+  // from the environment so a server can be added without a rebuild.
+  ipcMain.handle('get-rtc-config', () => {
+    const iceServers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+    ];
+    if (process.env.PC_TURN_URL) {
+      iceServers.push({
+        urls: process.env.PC_TURN_URL,
+        username: process.env.PC_TURN_USERNAME || '',
+        credential: process.env.PC_TURN_CREDENTIAL || '',
+      });
+    }
+    return { iceServers };
+  });
+
   ipcMain.handle('parse-invite', (_event, text) => {
     const details = parseLink(text);
     return { websocketUrl: websocketUrl(details), roomId: details.roomId };
@@ -167,6 +239,13 @@ app.whenReady().then(() => {
   ipcMain.handle('rename-map', (_event, id, name) => storage.renameMap(id, name));
   ipcMain.handle('delete-map', (_event, id) => storage.deleteMap(id));
 
+  ipcMain.handle('get-friend-code', () => storage.getFriendCode());
+  ipcMain.handle('list-friends', () => storage.listFriends());
+  ipcMain.handle('add-friend', (_event, friend) => storage.addFriend(friend));
+  ipcMain.handle('rename-friend', (_event, id, name) => storage.renameFriend(id, name));
+  ipcMain.handle('delete-friend', (_event, id) => storage.deleteFriend(id));
+  ipcMain.handle('friend-for-player', (_event, playerId) => storage.friendForPlayerId(playerId));
+
   ipcMain.handle('backup-stats', async () => {
     const result = await dialog.showSaveDialog(mainWindow, {
       title: 'Backup statistics',
@@ -179,6 +258,8 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('restore-stats', async () => {
+    // Statistics/friends live in the same database file, so a restored backup
+    // also restores the friends list.
     const result = await dialog.showOpenDialog(mainWindow, {
       title: 'Restore statistics',
       properties: ['openFile'],

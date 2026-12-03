@@ -14,6 +14,11 @@
     <div class="row">
       <button id="createBtn">CREATE ROOM</button>
       <button id="joinBtn">JOIN ROOM</button>
+      <button id="practiceBtn" class="practice-button">PRACTICE VS BOT</button>
+    </div>
+    <div class="row small">
+      <button id="settingsBtn">SETTINGS</button>
+      <button id="quitBtn">QUIT GAME</button>
     </div>
 
     <section id="hostSetup" class="hidden">
@@ -67,6 +72,9 @@
         <input id="inviteLink" readonly />
         <button id="copyBtn">COPY</button>
       </div>
+      <div class="row small">
+        <button id="backBtn">BACK TO MENU</button>
+      </div>
       <p id="hostStatus" class="status">Starting server and tunnel...</p>
     </section>
 
@@ -79,20 +87,20 @@
       <p id="joinStatus" class="status"></p>
     </section>
 
-    <section id="audioPanel">
-      <h2>Audio</h2>
-      <label class="volume-row">Menu / waiting music
-        <input id="menuVolume" type="range" min="0" max="100" step="1" value="60" />
-        <span id="menuVolumeValue">60%</span>
-      </label>
-      <label class="volume-row">Gameplay music
-        <input id="gameVolume" type="range" min="0" max="100" step="1" value="70" />
-        <span id="gameVolumeValue">70%</span>
-      </label>
-      <label class="volume-row">Game sound effects
-        <input id="sfxVolume" type="range" min="0" max="100" step="1" value="85" />
-        <span id="sfxVolumeValue">85%</span>
-      </label>
+    <section id="friendsPanel">
+      <h2>Friends</h2>
+      <p class="muted">Your friend code:
+        <strong id="myFriendCode" class="friend-code-big">--------</strong>
+        <button id="copyFriendCodeBtn" class="mini-button" title="Copy your friend code">COPY</button>
+        <span class="friend-hint">Share it so a friend can add you.</span>
+      </p>
+      <div class="row">
+        <input id="friendCodeInput" placeholder="Friend code" maxlength="12" autocomplete="off" />
+        <input id="friendNameInput" placeholder="Name" maxlength="24" autocomplete="off" />
+        <button id="addFriendBtn">ADD FRIEND</button>
+      </div>
+      <div id="friendsList" class="friends-list"></div>
+      <p id="friendStatus" class="status"></p>
     </section>
 
     <section id="statsPanel">
@@ -112,11 +120,65 @@
       <span id="timer">60</span>
       <span id="role">--</span>
       <span id="letters"></span>
+      <span id="matchScore"></span>
       <span id="connection">Disconnected</span>
       <span id="score"></span>
     </div>
     <button id="leaveBtn" class="leave-button">RETURN TO MENU</button>
+    <button id="settingsBtnGame" class="leave-button settings">SETTINGS</button>
     <div id="winner" class="hidden"></div>
+  </div>
+
+  <!-- Chat and voice call with the other player. It sits on the right edge,
+       stays above the settings window and never pauses the round. -->
+  <aside id="chatPanel" class="chat-panel hidden" aria-label="Chat with your friend">
+    <div class="chat-head">
+      <span class="chat-title">CHAT</span>
+      <span id="chatFriendLabel" class="chat-friend-label"></span>
+      <span id="chatCallStatus" class="chat-call-status"></span>
+      <button id="chatAddFriendBtn" class="chat-hide hidden" title="Save this player as a friend">+FRIEND</button>
+      <button id="chatHideBtn" class="chat-hide" title="Hide the chat panel">HIDE</button>
+    </div>
+    <div id="chatMessages" class="chat-messages"></div>
+    <div id="chatCall" class="chat-call hidden">
+      <span id="chatCallText"></span>
+      <div class="chat-call-actions">
+        <button id="callAcceptBtn" class="hidden">ACCEPT</button>
+        <button id="callDeclineBtn" class="hidden">DECLINE</button>
+        <button id="callEndBtn" class="hidden">HANG UP</button>
+        <button id="callMuteBtn" class="hidden">MUTE</button>
+      </div>
+    </div>
+    <form id="chatForm" class="chat-form" autocomplete="off">
+      <input id="chatInput" maxlength="500" placeholder="Message your friend..." autocomplete="off" spellcheck="false" />
+      <button id="chatSendBtn" type="submit">SEND</button>
+      <button id="chatCallBtn" type="button" title="Start a voice call">CALL</button>
+    </form>
+  </aside>
+  <button id="chatToggleBtn" class="chat-toggle hidden">CHAT</button>
+  <audio id="remoteAudio" autoplay></audio>
+
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card narrow">
+      <h2>SETTINGS</h2>
+      <label class="volume-row">Menu / waiting music
+        <input id="menuVolume" type="range" min="0" max="100" step="1" value="60" />
+        <span id="menuVolumeValue">60%</span>
+      </label>
+      <label class="volume-row">Gameplay music
+        <input id="gameVolume" type="range" min="0" max="100" step="1" value="70" />
+        <span id="gameVolumeValue">70%</span>
+      </label>
+      <label class="volume-row">Game sound effects
+        <input id="sfxVolume" type="range" min="0" max="100" step="1" value="85" />
+        <span id="sfxVolumeValue">85%</span>
+      </label>
+      <p class="muted">Volumes are saved on this computer. Press ESC to close.</p>
+      <div class="row small">
+        <button id="closeSettingsBtn">CLOSE</button>
+        <button id="quitBtnGame">QUIT GAME</button>
+      </div>
+    </div>
   </div>
 
   <div id="letterModal" class="modal hidden">
@@ -129,6 +191,20 @@
       <div class="row small">
         <button id="letterCancel">CANCEL</button>
         <button id="letterOk">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="friendModal" class="modal hidden">
+    <div class="modal-card narrow">
+      <h2 id="friendModalTitle">ADD FRIEND</h2>
+      <p id="friendModalInfo" class="muted"></p>
+      <label>Friend name</label>
+      <input id="friendModalInput" maxlength="24" autocomplete="off" spellcheck="false" />
+      <p id="friendModalError" class="error"></p>
+      <div class="row small">
+        <button id="friendModalCancel">CANCEL</button>
+        <button id="friendModalOk">ADD FRIEND</button>
       </div>
     </div>
   </div>

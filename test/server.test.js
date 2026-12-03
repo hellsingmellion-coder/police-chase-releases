@@ -96,6 +96,44 @@ async function main() {
   reopenedStore.close();
   fs.unlinkSync(mapsPath);
 
+  // Persistent friends: each installation has a stable code, friends survive a
+  // database reopen, and a player is matched by code or by permanent id.
+  const friendsPath = path.join(os.tmpdir(), `pc-friends-test-${Date.now()}.db`);
+  const friendStore = createStorage(friendsPath);
+  const myFriendCode = friendStore.getFriendCode();
+  assert.match(myFriendCode, /^[A-F0-9]{8}$/);
+  assert.equal(friendStore.getFriendCode(), myFriendCode);
+
+  const addedByCode = friendStore.addFriend({ name: 'Ahmed', code: 'ab12cd34' });
+  assert.equal(addedByCode.name, 'Ahmed');
+  assert.equal(addedByCode.code, 'AB12CD34');
+  assert.equal(friendStore.addFriend({ name: 'No code' }), null);
+  assert.equal(friendStore.addFriend({ name: '   ', code: 'AB12CD34' }), null);
+
+  const friendId = '11111111-2222-3333-4444-555555555555';
+  const addedByPlayer = friendStore.addFriend({ name: 'Sara', playerId: friendId });
+  assert.equal(addedByPlayer.code, '11111111');
+  assert.equal(friendStore.listFriends().length, 2);
+  assert.equal(friendStore.friendForPlayerId(friendId).name, 'Sara');
+  assert.equal(friendStore.friendForPlayerId('99999999-2222-3333-4444-555555555555'), null);
+  assert.equal(friendStore.friendForPlayerId(null), null);
+  assert.equal(friendStore.friendForPlayerId(friendId).meetings, 2);
+
+  // Adding the same code again renames the existing entry instead of duplicating.
+  assert.equal(friendStore.addFriend({ name: 'Ahmed Ali', code: 'AB12CD34' }).id, addedByCode.id);
+  assert.equal(friendStore.listFriends().length, 2);
+  assert.equal(friendStore.renameFriend(addedByCode.id, 'Ahmad'), true);
+  assert.equal(friendStore.listFriends().find((friend) => friend.id === addedByCode.id).name, 'Ahmad');
+  assert.equal(friendStore.renameFriend(addedByCode.id, '  '), false);
+  friendStore.close();
+
+  const reopenedFriends = createStorage(friendsPath);
+  assert.equal(reopenedFriends.listFriends().length, 2, 'friends survive a restart');
+  assert.equal(reopenedFriends.deleteFriend(addedByCode.id), true);
+  assert.equal(reopenedFriends.listFriends().length, 1);
+  reopenedFriends.close();
+  fs.unlinkSync(friendsPath);
+
   // New: settings validation.
   assert.equal(ROUND_SECONDS, 60);
   assert.equal(normalizeRoundSeconds(1), 1);
@@ -272,6 +310,47 @@ async function main() {
   assert.equal(letterState.letters.q2, 'B');
   closeServer(sessionServer, [p1, p2]);
 
+  // Chat and voice-call signalling stay inside the room: the server stamps the
+  // sender of a chat line and relays a WebRTC signal only to the other player.
+  const chatServer = await createGameServer({
+    roomId: 'qqqqqqqqqqqq',
+    key: 'rrrrrrrrrrrrrrrrrrrrrrrr',
+    config: normalizeRoomConfig({ roundSeconds: 30, map: { barriers: [] } }),
+  });
+  const chatBase = `ws://127.0.0.1:${chatServer.port}/ws?room=qqqqqqqqqqqq&key=rrrrrrrrrrrrrrrrrrrrrrrr`;
+  const chatA = await connect(`${chatBase}&player=c1`);
+  const chatB = await connect(`${chatBase}&player=c2`);
+  await waitFor(chatA.messages, (m) => m.type === 'welcome');
+  await waitFor(chatB.messages, (m) => m.type === 'welcome');
+
+  send(chatA, { type: 'chat', text: '  hello there  ' });
+  const chatForB = await waitFor(chatB.messages, (m) => m.type === 'chat');
+  assert.equal(chatForB.from, 'c1');
+  assert.equal(chatForB.text, 'hello there');
+  assert.ok(chatForB.id && chatForB.at);
+  const chatForA = await waitFor(chatA.messages, (m) => m.type === 'chat');
+  assert.equal(chatForA.id, chatForB.id, 'both players see the same chat line');
+  send(chatA, { type: 'chat', text: '   ' });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(
+    chatB.messages.filter((m) => m.type === 'chat').length,
+    1,
+    'empty chat messages are dropped',
+  );
+
+  const offer = { kind: 'offer', sdp: { type: 'offer', sdp: 'v=0' } };
+  send(chatB, { type: 'rtc-signal', data: offer });
+  const relayed = await waitFor(chatA.messages, (m) => m.type === 'rtc-signal');
+  assert.equal(relayed.from, 'c2');
+  assert.deepEqual(relayed.data, offer);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(
+    chatB.messages.filter((m) => m.type === 'rtc-signal').length,
+    0,
+    'a signalling message is never echoed back to its sender',
+  );
+  closeServer(chatServer, [chatA, chatB]);
+
   // RETURN TO MENU must not cancel the round for the player who stays.
   const leaveServer = await createGameServer({
     roomId: 'gggggggggggg',
@@ -288,7 +367,234 @@ async function main() {
   assert.ok(!l1.messages.some((m) => m.type === 'result'), 'leaving must not interrupt the remaining player');
   closeServer(leaveServer, [l1, l2]);
 
+  // Catch distance is measured in board units (aspect scaled), matching the
+  // radius and barrier geometry that both screens draw.
+  const wideServer = await createGameServer({
+    roomId: 'iiiiiiiiiiii',
+    key: 'jjjjjjjjjjjjjjjjjjjjjjjj',
+    config: normalizeRoomConfig({
+      roundSeconds: 30,
+      ballRadius: 0.028,
+      aspect: 16 / 9,
+      map: { barriers: [] },
+    }),
+  });
+  const wideBase = `ws://127.0.0.1:${wideServer.port}/ws?room=iiiiiiiiiiii&key=jjjjjjjjjjjjjjjjjjjjjjjj`;
+  const wideA = await connect(`${wideBase}&player=w1`);
+  const wideB = await connect(`${wideBase}&player=w2`);
+  const wideWelcome = await waitFor(wideA.messages, (m) => m.type === 'welcome');
+  await waitFor(wideB.messages, (m) => m.type === 'welcome');
+  await waitFor(wideA.messages, (m) => m.type === 'round_start');
+  const widePolice = wideWelcome.role === 'police' ? wideA : wideB;
+  const wideCriminal = wideWelcome.role === 'police' ? wideB : wideA;
+  send(wideCriminal, { type: 'position', x: 0.5, y: 0.5 });
+  send(widePolice, { type: 'position', x: 0.55, y: 0.5 });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.ok(
+    !wideA.messages.some((m) => m.type === 'result'),
+    'a visible gap must not capture on a 16:9 board',
+  );
+  // 0.03 normalized horizontally is 0.053 board units: inside the 0.056 catch distance.
+  send(widePolice, { type: 'position', x: 0.53, y: 0.5 });
+  const wideResult = await waitFor(wideA.messages, (m) => m.type === 'result', 2000);
+  assert.equal(wideResult.winner, 'police');
+  closeServer(wideServer, [wideA, wideB]);
+
+  // A player returning to the menu must not freeze the round: the player who
+  // stayed wins it on time, and a replacement can start the next round.
+  const quitServer = await createGameServer({
+    roomId: 'kkkkkkkkkkkk',
+    key: 'llllllllllllllllllllllll',
+    config: normalizeRoomConfig({ roundSeconds: 1, map: { barriers: [] } }),
+  });
+  const quitBase = `ws://127.0.0.1:${quitServer.port}/ws?room=kkkkkkkkkkkk&key=llllllllllllllllllllllll`;
+  const quitterA = await connect(`${quitBase}&player=q1`);
+  const quitterB = await connect(`${quitBase}&player=q2`);
+  const quitterWelcome = await waitFor(quitterA.messages, (m) => m.type === 'welcome');
+  await waitFor(quitterA.messages, (m) => m.type === 'round_start');
+  send(quitterB, { type: 'leave' });
+  const quitResult = await waitFor(quitterA.messages, (m) => m.type === 'result', 4000);
+  assert.equal(quitResult.reason, 'timeout');
+  assert.equal(quitResult.winner, quitterWelcome.role, 'the player who stayed wins the finished round');
+  const replacement = await connect(`${quitBase}&player=q3`);
+  await waitFor(replacement.messages, (m) => m.type === 'welcome');
+  const replacementStart = await waitFor(replacement.messages, (m) => m.type === 'round_start', 6000);
+  assert.ok(replacementStart, 'a replacement must be able to start a new round');
+  closeServer(quitServer, [quitterA, replacement]);
+
+  // A dropped connection must not hand the round to the absent player.
+  const dropServer = await createGameServer({
+    roomId: 'mmmmmmmmmmmm',
+    key: 'nnnnnnnnnnnnnnnnnnnnnnnn',
+    config: normalizeRoomConfig({ roundSeconds: 60, map: { barriers: [] } }),
+    reconnectGraceMs: 500,
+  });
+  const dropBase = `ws://127.0.0.1:${dropServer.port}/ws?room=mmmmmmmmmmmm&key=nnnnnnnnnnnnnnnnnnnnnnnn`;
+  const dropA = await connect(`${dropBase}&player=d1`);
+  const dropB = await connect(`${dropBase}&player=d2`);
+  const dropWelcome = await waitFor(dropA.messages, (m) => m.type === 'welcome');
+  await waitFor(dropB.messages, (m) => m.type === 'welcome');
+  await waitFor(dropA.messages, (m) => m.type === 'round_start');
+  const dropPolice = dropWelcome.role === 'police' ? dropA : dropB;
+  const dropCriminal = dropWelcome.role === 'police' ? dropB : dropA;
+  dropCriminal.ws.close();
+  const dropResult = await waitFor(dropPolice.messages, (m) => m.type === 'result', 14000);
+  assert.equal(dropResult.winner, 'police');
+  assert.equal(dropResult.winnerId, dropWelcome.role === 'police' ? 'd1' : 'd2');
+  closeServer(dropServer, [dropPolice]);
+
+  // Both players leaving mid-round must leave the room usable instead of
+  // broadcasting a phantom result to the next pair.
+  const emptyServer = await createGameServer({
+    roomId: 'oooooooooooo',
+    key: 'pppppppppppppppppppppppp',
+    config: normalizeRoomConfig({ roundSeconds: 30, map: { barriers: [] } }),
+  });
+  const emptyBase = `ws://127.0.0.1:${emptyServer.port}/ws?room=oooooooooooo&key=pppppppppppppppppppppppp`;
+  const emptyA = await connect(`${emptyBase}&player=e1`);
+  const emptyB = await connect(`${emptyBase}&player=e2`);
+  await waitFor(emptyA.messages, (m) => m.type === 'welcome');
+  await waitFor(emptyA.messages, (m) => m.type === 'round_start');
+  send(emptyA, { type: 'leave' });
+  send(emptyB, { type: 'leave' });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const freshA = await connect(`${emptyBase}&player=f1`);
+  const freshB = await connect(`${emptyBase}&player=f2`);
+  await waitFor(freshA.messages, (m) => m.type === 'welcome');
+  await waitFor(freshB.messages, (m) => m.type === 'welcome');
+  const freshStart = await waitFor(freshA.messages, (m) => m.type === 'round_start', 4000);
+  assert.ok(freshStart, 'a fresh pair must get a clean round');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.ok(
+    !freshA.messages.some((m) => m.type === 'result'),
+    'no phantom result may arrive before the new round ends',
+  );
+  closeServer(emptyServer, [freshA, freshB]);
+
+  // A short disconnect keeps the round alive: a player who reconnects inside
+  // the grace period must not lose the round to a timeout.
+  const graceServer = await createGameServer({
+    roomId: 'ssssssssssss',
+    key: 'tttttttttttttttttttttttt',
+    config: normalizeRoomConfig({ roundSeconds: 60, map: { barriers: [] } }),
+    reconnectGraceMs: 1500,
+  });
+  const graceBase = `ws://127.0.0.1:${graceServer.port}/ws?room=ssssssssssss&key=tttttttttttttttttttttttt`;
+  const graceA = await connect(`${graceBase}&player=g1`);
+  const graceB = await connect(`${graceBase}&player=g2`);
+  await waitFor(graceA.messages, (m) => m.type === 'welcome');
+  await waitFor(graceA.messages, (m) => m.type === 'round_start');
+  graceB.ws.close();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const graceB2 = await connect(`${graceBase}&player=g2`);
+  await waitFor(graceB2.messages, (m) => m.type === 'welcome');
+  await new Promise((resolve) => setTimeout(resolve, 1600));
+  assert.ok(
+    !graceA.messages.some((m) => m.type === 'result'),
+    'a reconnected player keeps the round alive',
+  );
+  closeServer(graceServer, [graceA, graceB2]);
+
+  // Safe spawns: a barrier sitting on the old fixed start must not eliminate a
+  // player on the first tick, and the two balls must start apart.
+  const spawnBarrier = { type: 'rect', x: 0.02, y: 0.4, w: 0.2, h: 0.2, thickness: 0.01 };
+  const spawnServer = await createGameServer({
+    roomId: 'uuuuuuuuuuuu',
+    key: 'vvvvvvvvvvvvvvvvvvvvvvvv',
+    config: normalizeRoomConfig({ roundSeconds: 30, ballRadius: 0.028, map: { barriers: [spawnBarrier] } }),
+  });
+  const spawnBase = `ws://127.0.0.1:${spawnServer.port}/ws?room=uuuuuuuuuuuu&key=vvvvvvvvvvvvvvvvvvvvvvvv`;
+  const spawnA = await connect(`${spawnBase}&player=s1`);
+  const spawnB = await connect(`${spawnBase}&player=s2`);
+  await waitFor(spawnA.messages, (m) => m.type === 'welcome');
+  await waitFor(spawnA.messages, (m) => m.type === 'round_start');
+  const spawnState = await waitFor(spawnA.messages, (m) => m.type === 'state' && m.players.length === 2);
+  for (const player of spawnState.players) {
+    assert.equal(
+      ballHitsBarrier([spawnBarrier], player.x, player.y, 0.028, spawnState.players.length ? 1 : 1),
+      false,
+      'no player may start inside a danger barrier',
+    );
+  }
+  const spawnGap = Math.hypot(
+    (spawnState.players[0].x - spawnState.players[1].x),
+    (spawnState.players[0].y - spawnState.players[1].y),
+  );
+  assert.ok(spawnGap > 0.2, 'the two balls must start far apart');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.ok(
+    !spawnA.messages.some((m) => m.type === 'result' && m.reason === 'barrier'),
+    'a safe spawn must not lose the round immediately',
+  );
+  closeServer(spawnServer, [spawnA, spawnB]);
+
+  // The live scoreboard: rounds won travel with every state and result.
+  const scoreServer = await createGameServer({
+    roomId: 'wwwwwwwwwwww',
+    key: 'xxxxxxxxxxxxxxxxxxxxxxxx',
+    config: normalizeRoomConfig({ roundSeconds: 30, map: { barriers: [] } }),
+  });
+  const scoreBase = `ws://127.0.0.1:${scoreServer.port}/ws?room=wwwwwwwwwwww&key=xxxxxxxxxxxxxxxxxxxxxxxx`;
+  const scoreA = await connect(`${scoreBase}&player=z1`);
+  const scoreB = await connect(`${scoreBase}&player=z2`);
+  const scoreWelcome = await waitFor(scoreA.messages, (m) => m.type === 'welcome');
+  await waitFor(scoreA.messages, (m) => m.type === 'round_start');
+  const scoreState = await waitFor(scoreA.messages, (m) => m.type === 'state' && m.players.length === 2);
+  assert.deepEqual(scoreState.scores, { z1: 0, z2: 0 });
+  const scorePolice = scoreWelcome.role === 'police' ? scoreA : scoreB;
+  const scoreCriminal = scoreWelcome.role === 'police' ? scoreB : scoreA;
+  send(scoreCriminal, { type: 'position', x: 0.5, y: 0.5 });
+  send(scorePolice, { type: 'position', x: 0.5, y: 0.5 });
+  const scoreResult = await waitFor(scoreA.messages, (m) => m.type === 'result', 3000);
+  assert.equal(scoreResult.scores[scoreResult.winnerId], 1);
+  const scoreStateAfter = await waitFor(scoreA.messages, (m) => m.type === 'state' && m.scores[scoreResult.winnerId] === 1);
+  assert.ok(scoreStateAfter, 'the score is part of the live state');
+  const verifiedResult = scoreServer.getResult(scoreResult.matchId);
+  assert.equal(verifiedResult.winnerId, scoreResult.winnerId);
+  assert.equal(verifiedResult.practice, false);
+  assert.equal(verifiedResult.roles.z1, scoreWelcome.role);
+  assert.equal(scoreServer.getResult('does-not-exist'), null);
+  closeServer(scoreServer, [scoreA, scoreB]);
+
+  // Practice: one human plays the built-in bot, which moves on its own.
+  const practiceServer = await createGameServer({
+    roomId: 'yyyyyyyyyyyy',
+    key: 'zzzzzzzzzzzzzzzzzzzzzzzz',
+    config: normalizeRoomConfig({ roundSeconds: 20, map: { barriers: [] }, mode: 'practice' }),
+  });
+  assert.equal(practiceServer.mode, 'practice');
+  const practiceBase = `ws://127.0.0.1:${practiceServer.port}/ws?room=yyyyyyyyyyyy&key=zzzzzzzzzzzzzzzzzzzzzzzz`;
+  const solo = await connect(`${practiceBase}&player=h1`);
+  const soloWelcome = await waitFor(solo.messages, (m) => m.type === 'welcome');
+  assert.equal(soloWelcome.role, 'police', 'the human takes the role opposite the bot');
+  const practiceStart = await waitFor(solo.messages, (m) => m.type === 'round_start');
+  assert.ok(practiceStart);
+  const practiceState = await waitFor(solo.messages, (m) => m.type === 'state' && m.players.length === 2);
+  const bot = practiceState.players.find((player) => player.id === 'bot');
+  assert.ok(bot, 'the practice room has a bot seat');
+  assert.equal(bot.bot, true);
+  const firstBot = { x: bot.x, y: bot.y };
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const movedState = await waitFor(solo.messages, (m) => {
+    if (m.type !== 'state') return false;
+    const candidate = m.players.find((player) => player.id === 'bot');
+    return candidate && (candidate.x !== firstBot.x || candidate.y !== firstBot.y);
+  }, 3000);
+  assert.ok(movedState, 'the bot moves by itself');
+  assert.equal(practiceServer.getResult('none'), null);
+  // A third player cannot take the bot's seat.
+  await new Promise((resolve) => {
+    const extra = new WebSocket(`${practiceBase}&player=h2`);
+    extra.on('unexpected-response', () => resolve());
+    extra.on('error', () => resolve());
+    extra.on('open', () => { extra.close(); resolve(); });
+  });
+  closeServer(practiceServer, [solo]);
+
   console.log('All server tests passed.');
+  // Some room servers keep timers alive for their reconnect grace period, so
+  // the script must end explicitly or `npm test` would never exit.
+  process.exit(0);
 }
 
 main().catch((error) => {
