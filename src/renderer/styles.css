@@ -334,11 +334,13 @@ label { display: block; margin-bottom: 6px; color: #a9bad2; font-size: 12px; }
   white-space: nowrap;
 }
 
+/* Local chat history with friends (stored in localStorage)\r\n   Shows messages per friend code, persists across sessions\r\n   --------------------------------------------------------------------------- */
+.chat-history {
+  margin-top: 12px;\n  max-height: 180px;\n  overflow-y: auto;\n  padding: 8px;\n  border: 1px solid rgba(90, 125, 175, .3);\n  border-radius: 5px;\n  background: rgba(6, 12, 24, .7);\n  font-size: 11px;\n}\n.chat-history h3 {\n  margin: 0 0 8px;\n  color: #ffd166;\n  font-size: 12px;\n  letter-spacing: 1px;\n}\n.chat-messages-small {\n  flex: 1;\n  min-height: 64px;\n  overflow-y: auto;\n  display: flex;\n  flex-direction: column-reverse;\n  gap: 4px;\n  color: #dce8f8;\n  scrollbar-width: thin;\n}\n.chat-message-small { display: flex; flex-direction: column; gap: 1px; word-break: break-word; }\n.chat-message-small .author { color: #7fb3ff; font-size: 10px; }\n.chat-message-small .time { color: #6f86a5; font-size: 9px; }\n.chat-message-small .text { color: #eaf3ff; line-height: 1.3; }\n.chat-message-small.system .chat-text, .chat-message-small.system { color: #96b4d8; font-style: italic; }\n
+/* Send message input in friends panel */\n.send-message-row {\n  margin-top: 8px;\n  display: flex;\n  gap: 4px;\n}\n.send-message-row input {\n  flex: 1;\n  padding: 6px 8px;\n  font-size: 12px;\n}\n.send-message-row button {\n  padding: 6px 12px;\n  font-size: 12px;\n}
+
 /* ---------------------------------------------------------------------------
-   Chat and voice call: a small translucent dock on the right edge. It is above
-   every modal (including SETTINGS) so the conversation never disappears and the
-   socket/voice connection is never interrupted by opening settings.
-   --------------------------------------------------------------------------- */
+   Chat and voice call: a small translucent dock on the right edge. It is above   every modal (including SETTINGS) so the conversation never disappears and the   socket/voice connection is never interrupted by opening settings.   --------------------------------------------------------------------------- */
 .chat-panel {
   position: fixed;
   top: 68px;

@@ -67,6 +67,8 @@ let letters = {};
 let desiredLetter = null;
 // Practice room against the built-in bot, and the live round scoreboard.
 let practiceMode = false;
+
+// Local chat storage keys (per friend code)\r\nconst CHAT_STORAGE_PREFIX = 'pc-chat-';\r\n// Maximum number of chat messages to keep per friend\r\nconst MAX_CHAT_MESSAGES = 50;
 let matchScores = {};
 let cachedMaps = [];
 let draftMap = null;
@@ -188,13 +190,7 @@ function applyVolumes() {
   $('sfxVolumeValue').textContent = `${sfx}%`;
 }
 
-for (const key of ['menuVolume', 'gameVolume', 'sfxVolume']) {
-  $(key).addEventListener('input', () => {
-    const storageKey = VOLUME_KEYS[key === 'menuVolume' ? 'menu' : key === 'gameVolume' ? 'game' : 'sfx'];
-    localStorage.setItem(storageKey, $(key).value);
-    applyVolumes();
-  });
-}
+// Chat storage per friend code (localStorage, survives restarts)\r\nfunction saveChatMessage(friendCode, name, text, at) {\n  const key = CHAT_STORAGE_PREFIX + friendCode;\n  let messages = JSON.parse(localStorage.getItem(key) || '[]');\n  messages.push({ name, text, at });\n  if (messages.length > MAX_CHAT_MESSAGES) messages = messages.slice(-MAX_CHAT_MESSAGES);\n  localStorage.setItem(key, JSON.stringify(messages));\n}\nfunction loadChatMessages(friendCode) {\n  const key = CHAT_STORAGE_PREFIX + friendCode;\n  return JSON.parse(localStorage.getItem(key) || '[]');\n}\nfunction clearChatMessages(friendCode) {\n  const key = CHAT_STORAGE_PREFIX + friendCode;\n  localStorage.removeItem(key);\n}\n\nfor (const key of ['menuVolume', 'gameVolume', 'sfxVolume']) {\n  $(key).addEventListener('input', () => {\n    const storageKey = VOLUME_KEYS[key === 'menuVolume' ? 'menu' : key === 'gameVolume' ? 'game' : 'sfx'];\n    localStorage.setItem(storageKey, $(key).value);\n    applyVolumes();\n  });\n}
 
 // Settings panel (volumes) and quitting the game. Both are reachable from the
 // lobby and from the match screen, so a player never has to close the window by
@@ -650,6 +646,11 @@ function friendRowElement(friend) {
     badge.textContent = 'IN ROOM';
     info.appendChild(badge);
   }
+  // Click to view chat history with this friend\r\n  const clickHandler = () => {\n    renderChatHistory(friend.code, friend.name);\n    $('chatFriendName').textContent = friend.name;\n  };
+  info.addEventListener('click', clickHandler);
+  // Make the whole row clickable by also attaching to actions\r\n  const actions = document.createElement('div');
+  actions.className = 'friend-actions';
+  actions.addEventListener('click', (e) => {\n    e.stopPropagation();\n  });
 
   const actions = document.createElement('div');
   actions.className = 'friend-actions';
@@ -761,9 +762,7 @@ async function addFriendByCode() {
   if (!name) {
     setFriendStatus('Enter a name for your friend.');
     return;
-  }
-  const saved = await window.gameApi.addFriend({ name, code });
-  if (!saved) {
+  }  // Always include playerId so the code is auto-derived from this installation;  // this makes the friends-panel flow consistent with the chat +FRIEND flow.  const friendData = { name };  if (code) friendData.code = code;  if (playerId) friendData.playerId = playerId;  const saved = await window.gameApi.addFriend(friendData);  if (!saved) {
     setFriendStatus('Enter a valid friend code (at least 4 letters or digits).');
     return;
   }
@@ -784,6 +783,12 @@ $('copyFriendCodeBtn').addEventListener('click', () => {
   setTimeout(() => { $('copyFriendCodeBtn').textContent = 'COPY'; }, 1500);
 });
 
+$('sendChatBtn').addEventListener('click', () => sendLocalChatMessage(myFriendCode, null));
+
+// ---------------------------------------------------------------------------
+// Local chat with friends (stored in localStorage per friend code)\r\n// ---------------------------------------------------------------------------
+function renderChatHistory(friendCode, friendName) {\n  const chatHistoryDiv = $('chatHistory');\n  const chatMessagesList = $('chatMessagesList');\n  if (!friendCode) {\n    chatHistoryDiv.classList.add('hidden');\n    return;\n  }\n  chatHistoryDiv.classList.remove('hidden');\n  $('chatFriendName').textContent = friendName || 'Friend';\n  const messages = loadChatMessages(friendCode);\n  chatMessagesList.textContent = '';\n  if (!messages.length) {\n    const empty = document.createElement('p');\n    empty.className = 'muted';\n    empty.textContent = 'No chat messages yet.';\n    chatMessagesList.appendChild(empty);\n    return;\n  }\n  // Show newest messages at the bottom\r\n  for (const msg of messages) {\n    const line = document.createElement('div');\n    line.className = 'chat-message-small';\n    const author = document.createElement('span');\n    author.className = 'author';\n    author.textContent = msg.name + ':';\n    const time = document.createElement('span');\n    time.className = 'time';\n    const when = msg.at ? new Date(msg.at) : new Date();\n    time.textContent = when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });\n    const text = document.createElement('span');\n    text.className = 'text';\n    text.textContent = msg.text;\n    line.append(author, time, text);\n    chatMessagesList.appendChild(line);\n  }\n  chatMessagesList.scrollTop = chatMessagesList.scrollHeight;\n}\n
+function sendLocalChatMessage(friendCode, friendName) {\n  const input = $('newChatInput');\n  const text = input.value.trim();\n  if (!text) return;\n  const at = new Date().toISOString();\n  saveChatMessage(friendCode, friendName, text, at);\n  renderChatHistory(friendCode, friendName);\n  input.value = '';\n}\n
 // The room tells us who the other player is; their permanent id is matched
 // against the saved friends so their real name replaces the generic label.
 function detectOpponent(ids) {
