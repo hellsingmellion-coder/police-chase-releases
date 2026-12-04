@@ -72,9 +72,9 @@ let practiceMode = false;
 let matchScores = {};
 let cachedMaps = [];
 let draftMap = null;
+// Render friends list when lobby loads
+renderFriends();
 let selectedBackground = null;
-let backgroundImageElement = null;
-let editorBackgroundImageElement = null;
 
 // Map editor state.
 const editorCanvas = $('editorCanvas');
